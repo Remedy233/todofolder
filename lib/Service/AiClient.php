@@ -77,6 +77,8 @@ class AiClient {
 				['role' => 'user', 'content' => $user],
 			],
 			'temperature' => 0.2,
+			// Some gateways default to a tiny cap and cut the JSON in half.
+			'max_tokens' => 2048,
 			'response_format' => ['type' => 'json_object'],
 		];
 
@@ -89,6 +91,14 @@ class AiClient {
 		$client = $this->clientService->newClient();
 		$lastError = null;
 		for ($attempt = 1; $attempt <= 2; $attempt++) {
+			// On the retry, tell the model what went wrong: most failures are "answer wrapped
+			// in prose" or "answer cut off", and a plain resend repeats them.
+			if ($attempt === 2) {
+				$payload['messages'][] = [
+					'role' => 'user',
+					'content' => $this->l10n->t('Your previous answer was not valid JSON. Reply with one JSON object only: no prose, no code fences, no comments.'),
+				];
+			}
 			try {
 				$response = $client->post($url, [
 					'headers' => $headers,
@@ -132,14 +142,12 @@ class AiClient {
 			}
 			throw new \RuntimeException($this->l10n->t('The model response has no choices[0].message.content'));
 		}
-		$content = trim($content);
-		// Tolerate a fenced block; models add one even in JSON mode.
-		if (str_starts_with($content, '```')) {
-			$content = preg_replace('/^```[a-zA-Z]*\s*|\s*```$/', '', $content) ?? $content;
-		}
-		$decoded = json_decode($content, true, 64);
-		if (!is_array($decoded)) {
-			throw new \RuntimeException($this->l10n->t('The model did not return a JSON object: ') . substr($content, 0, 200));
+				$content = trim($content);
+		// The model may wrap the object in prose, a fenced block, trailing commas, or cut it
+		// short; JsonRepair reads all of those instead of failing the task.
+		$decoded = JsonRepair::extract($content);
+		if ($decoded === null) {
+			throw new \RuntimeException($this->l10n->t('The model did not return a JSON object: ') . substr($content, 0, 300));
 		}
 		return $decoded;
 	}
